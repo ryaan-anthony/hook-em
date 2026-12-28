@@ -1,0 +1,60 @@
+name: Android
+on:
+  push: { branches: [main], tags: ['v*'] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Test the vibration patterns
+        run: node test/haptics.test.mjs
+      - name: Build
+        working-directory: android
+        env: { BUILD_NUMBER: "${{ github.run_number }}" }
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon lintRelease assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk HookEm.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: HookEm-apk, path: android/HookEm.apk }
+  phone:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: HookEm-apk }
+      - run: pip install pillow
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Play on a virtual phone
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: ./tools/smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: phone-screenshots, path: shots }
+  # runs only for a version tag, such as v1.0, and only after the phone test passes
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: phone
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: HookEm-apk }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" HookEm.apk --repo "$GITHUB_REPOSITORY" --title "Hook 'Em $GITHUB_REF_NAME" --notes "Download HookEm.apk on an Android phone (Android 8 or newer) and open it to install. Works offline. Its only permission is vibration."
